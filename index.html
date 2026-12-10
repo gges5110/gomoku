@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>五子棋</title>
+<meta name="claude:search" content="A Gomoku (five in a row, 五子棋) game played against the computer on a wooden 15×15 board, with no ads. Pick easy, normal or hard, choose who moves first, undo, ask for a hint, and keep a win/loss record. Black and white stones on a warm wood board, styled like a traditional Go board.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: quiet, focused, a game table at night or by a window.
+   IDEA: a real kaya Go board sitting on a plain table.
+   PICTURE: the board itself, large, with glossy stones.
+   COLOUR and TYPE: wood amber, ink black, one vermilion seal accent; WenKai brush lettering + system sans.
+   LAYOUT: small title row, the board, status, then controls in one column. */
+:root{color-scheme:light dark;--bg:light-dark(#f6f5f2,#141312);--ink:light-dark(#1c1b18,#ece9e2);--mute:light-dark(#6d685f,#a39d92);--line:light-dark(#dcd8cf,#2e2c29);--card:light-dark(#fff,#1d1c1a);--acc:#c8402a;--wood:#dcae62;--wood2:#c8954a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"PingFang TC","Noto Sans TC",sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+.wrap{max-width:620px;margin:0 auto;padding:14px max(3vw,12px) 32px}
+h1{font:700 32px/1.05 "LXGW WenKai TC",serif;margin:0}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<style>
+.top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.rec{color:var(--mute);font-size:14px;white-space:nowrap}
+.rec b{color:var(--ink);font-weight:600}
+</style>
+<div class="top"><h1>五子棋</h1><div class="rec" id="rec"></div></div>
+
+<style>
+.board{position:relative;width:100%;aspect-ratio:1;max-height:72vh;margin:0 auto;border-radius:6px;background:linear-gradient(135deg,var(--wood),var(--wood2));box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 14px 30px -12px rgba(60,35,10,.55),0 3px 0 #9c6d2e}
+.board canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:manipulation;cursor:pointer}
+.status{min-height:28px;margin:14px 0 6px;font:400 20px/1.3 "LXGW WenKai TC",serif;text-align:center}
+.status.win{color:var(--acc)}
+</style>
+<div class="board" id="bw"><canvas id="cv"></canvas></div>
+<div class="status" id="st"></div>
+
+<style>
+.acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:6px 0 18px}
+button{font:inherit;color:inherit;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.acts .main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.set{display:grid;gap:12px;border-top:1px solid var(--line);padding-top:16px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.row>span{color:var(--mute);font-size:15px}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
+.seg button{border:0;border-radius:0;min-width:64px;padding:0 12px;background:none}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.note{color:var(--mute);font-size:13px;margin:4px 0 0}
+</style>
+<div class="acts">
+  <button id="undo">悔棋</button>
+  <button id="hint">提示</button>
+  <button id="new" class="main">新局</button>
+</div>
+<div class="set">
+  <div class="row"><span>電腦難度</span><div class="seg" id="lv"><button data-v="0">簡單</button><button data-v="1">普通</button><button data-v="2">困難</button></div></div>
+  <div class="row"><span>誰先下（黑子先）</span><div class="seg" id="fs"><button data-v="h">我先</button><button data-v="a">電腦先</button></div></div>
+  <div class="row"><span>點兩下才落子（防誤觸）</span><div class="seg" id="cf"><button data-v="1">開</button><button data-v="0">關</button></div></div>
+  <p class="note">自由規則：先連成五子（或更多）就贏。換先後手會開新局，難度可以隨時切換。</p>
+</div>
+</div>
+
+<script>
+{
+const N=15,D=[[1,0],[0,1],[1,1],[1,-1]];
+let B=new Int8Array(N*N),moves=[],over=false,busy=false,winLine=null,ghost=-1,hintAt=-1;
+let set={lv:1,first:'h',cf:1},stats={};
+try{Object.assign(set,JSON.parse(localStorage.getItem('gomoku-set-v1')||'{}'))}catch(e){}
+try{stats=JSON.parse(localStorage.getItem('gomoku-stats-v1')||'{}')}catch(e){}
+const save=()=>{try{localStorage.setItem('gomoku-set-v1',JSON.stringify(set));localStorage.setItem('gomoku-stats-v1',JSON.stringify(stats))}catch(e){}};
+const hc=()=>set.first==='h'?1:2, ac=()=>3-hc(), turn=()=>moves.length%2===0?1:2;
+const at=(x,y)=>x<0||y<0||x>=N||y>=N?-1:B[y*N+x];
+
+function fiveAt(x,y,c){
+  for(const[dx,dy]of D){const L=[y*N+x];
+    for(let k=1;at(x+k*dx,y+k*dy)===c;k++)L.push((y+k*dy)*N+x+k*dx);
+    for(let k=1;at(x-k*dx,y-k*dy)===c;k++)L.push((y-k*dy)*N+x-k*dx);
+    if(L.length>=5)return L}
+  return null}
+function makesFive(i,c){B[i]=c;const r=fiveAt(i%N,i/N|0,c);B[i]=0;return !!r}
+
+const P=[['11111'],['011110'],['11110','01111','10111','11011','11101'],
+ ['001110','011100','010110','011010'],
+ ['01110','11100','00111','11010','01011','10110','01101','10011','11001','10101'],
+ ['001100','011000','000110','001010','010100','010010'],
+ ['11000','00011','01100','00110','10100','00101','01010','10010','01001','10001']];
+const VAL=[1e6,50000,5000,3000,300,200,20,2];
+const RT=new Uint8Array(59049).fill(255);
+function dirRank(x,y,dx,dy,c){
+  let code=0;for(let i=-5;i<=5;i++){if(!i)continue;const v=at(x+i*dx,y+i*dy);code=code*3+(v===c?1:v===0?0:2)}
+  const r=RT[code];return r!==255?r:(RT[code]=dirRankSlow(x,y,dx,dy,c))}
+function dirRankSlow(x,y,dx,dy,c){
+  let s='';for(let i=-5;i<=5;i++){if(!i){s+='1';continue}const v=at(x+i*dx,y+i*dy);s+=v===c?'1':v===0?'0':'x'}
+  for(let r=0;r<P.length;r++)for(const p of P[r]){let k=s.indexOf(p);while(k>=0){if(k<=5&&k+p.length>5)return r;k=s.indexOf(p,k+1)}}
+  return 7}
+function shape(i,c){
+  const x=i%N,y=i/N|0;let sc=0,f4=0,o3=0;
+  for(const[dx,dy]of D){const r=dirRank(x,y,dx,dy,c);sc+=VAL[r];if(r===1||r===2)f4++;if(r===3)o3++}
+  if(f4>=2)sc+=40000;else if(f4&&o3)sc+=30000;else if(o3>=2)sc+=15000;
+  return sc}
+function cands(){
+  if(!moves.length)return[7*N+7];
+  const out=[];
+  for(let i=0;i<N*N;i++){if(B[i])continue;const x=i%N,y=i/N|0;let ok=false;
+    for(let dy=-2;dy<=2&&!ok;dy++)for(let dx=-2;dx<=2;dx++)if(at(x+dx,y+dy)>0){ok=true;break}
+    if(ok)out.push(i)}
+  return out}
+function winPts(x,y,c){
+  const s=new Set();
+  for(const[dx,dy]of D)for(let k=-4;k<=4;k++){if(!k)continue;const xx=x+k*dx,yy=y+k*dy;if(at(xx,yy)!==0)continue;const j=yy*N+xx;if(makesFive(j,c))s.add(j)}
+  return[...s]}
+function vcf(c,ms){
+  const o=3-c,t0=performance.now();let nodes=0;
+  function rec(d){
+    if(d<=0||++nodes>2500||performance.now()-t0>ms)return -1;
+    for(const i of cands()){
+      const x=i%N,y=i/N|0;if(!D.some(([dx,dy])=>dirRank(x,y,dx,dy,c)<=2))continue;
+      B[i]=c;let ok=false;
+      if(fiveAt(x,y,c))ok=true;
+      else{const w=winPts(x,y,c);
+        if(w.length>=2)ok=true;
+        else if(w.length===1){const b=w[0];B[b]=o;const bx=b%N,by=b/N|0;
+          if(!fiveAt(bx,by,o)&&!winPts(bx,by,o).length&&rec(d-1)>=0)ok=true;B[b]=0}}
+      B[i]=0;if(ok)return i}
+    return -1}
+  return rec(10)}
+
+function think(c,lv){
+  const o=3-c,cs=cands();
+  for(const i of cs)if(makesFive(i,c))return i;
+  if(lv>0||Math.random()<.75)for(const i of cs)if(makesFive(i,o))return i;
+  const dw=[.5,.9,.95][lv];
+  const sc=cs.map(i=>{const x=i%N,y=i/N|0;return{i,s:shape(i,c)+shape(i,o)*dw-(Math.abs(x-7)+Math.abs(y-7))*.3+Math.random()}}).sort((a,b)=>b.s-a.s);
+  if(lv===0){const top=sc.slice(0,5);return top[Math.random()*top.length|0].i}
+  if(lv===2){
+    const T0=performance.now();
+    let m=vcf(c,250);if(m>=0)return m;
+    m=vct(c,350);if(m>=0)return m;
+    let root=null;
+    const guard=(f,ms)=>{const safe=[];for(const{i}of sc.slice(0,10)){B[i]=c;const still=f(o,ms)>=0;B[i]=0;if(!still)safe.push(i)}return safe};
+    if(vcf(o,200)>=0)root=guard(vcf,60);
+    else if(vct(o,250)>=0)root=guard(vct,50);
+    if(root&&root.length===1)return root[0];
+    return minimax(c,root&&root.length?root:sc.slice(0,10).map(e=>e.i),sc[0].i,Math.max(T0+2200,performance.now()+600));
+  }
+  return sc[0].i}
+
+/* VCT: win by a chain of fours and open threes (defender may answer a three anywhere on its lines, or counter with a four) */
+const fourMoves=c=>cands().filter(i=>{const x=i%N,y=i/N|0;return D.some(([dx,dy])=>dirRank(x,y,dx,dy,c)<=2)});
+const hasFour=c=>cands().some(i=>makesFive(i,c));
+function vct(c,ms){
+  const o=3-c,t0=performance.now();let nodes=0;
+  const out=()=>++nodes>6000||performance.now()-t0>ms;
+  function att(d){
+    if(d<=0||out()||hasFour(o))return -1;
+    const f=[],t=[];
+    for(const i of cands()){const x=i%N,y=i/N|0;let r=7;for(const[dx,dy]of D)r=Math.min(r,dirRank(x,y,dx,dy,c));if(r<=2)f.push(i);else if(r===3)t.push(i)}
+    for(const i of f.concat(t)){
+      B[i]=c;const x=i%N,y=i/N|0;let ok=false;
+      if(fiveAt(x,y,c))ok=true;
+      else{const w=winPts(x,y,c);
+        if(w.length>=2)ok=true;
+        else if(w.length===1){const b=w[0];B[b]=o;ok=!fiveAt(b%N,b/N|0,o)&&att(d-1)>=0;B[b]=0}
+        else ok=def(d,i)}
+      B[i]=0;if(ok)return i;if(nodes>6000)return -1}
+    return -1}
+  function def(d,i){
+    if(d<=0||out())return false;
+    const x=i%N,y=i/N|0,rs=new Set(fourMoves(o));
+    for(const[dx,dy]of D)for(let k=-4;k<=4;k++){const xx=x+k*dx,yy=y+k*dy;if(k&&at(xx,yy)===0)rs.add(yy*N+xx)}
+    for(const r of rs){
+      B[r]=o;const rx=r%N,ry=r/N|0;let lost;
+      if(fiveAt(rx,ry,o))lost=false;
+      else{const w=winPts(rx,ry,o);
+        if(w.length>=2)lost=false;
+        else if(w.length===1){const b=w[0];if(makesFive(b,c))lost=true;else{B[b]=c;lost=def(d-1,i);B[b]=0}}
+        else lost=att(d-1)>=0}
+      B[r]=0;if(!lost)return false}
+    return true}
+  return att(8)}
+
+/* minimax: negamax + alpha-beta, iterative deepening, Zobrist transposition table */
+const WIN=1e9,EV=[0,20000,2500,1500,150,100,10,1];
+const rnd=()=>Math.random()*4294967296>>>0,Z1=[0,1,2].map(()=>Uint32Array.from({length:N*N},rnd)),Z2=[0,1,2].map(()=>Uint32Array.from({length:N*N},rnd));
+const TT=new Map(),EC=new Map();let H1=0,H2=0;
+function rehash(){H1=0;H2=0;for(let i=0;i<N*N;i++)if(B[i]){H1^=Z1[B[i]][i];H2^=Z2[B[i]][i]}}
+const put=(i,k)=>{B[i]=k;H1^=Z1[k][i];H2^=Z2[k][i]},take=(i,k)=>{B[i]=0;H1^=Z1[k][i];H2^=Z2[k][i]};
+const toTT=(v,p)=>v>WIN-1000?v+p:v<1000-WIN?v-p:v,fromTT=(v,p)=>v>WIN-1000?v-p:v<1000-WIN?v+p:v;
+function evalSide(k){let s=0;for(let i=0;i<N*N;i++)if(B[i]===k){const x=i%N,y=i/N|0;for(const[dx,dy]of D)s+=EV[dirRank(x,y,dx,dy,k)]}return s}
+function order(c,K){const o=3-c;return cands().map(i=>({i,s:shape(i,c)+shape(i,o)*.9})).sort((a,b)=>b.s-a.s).slice(0,K).map(e=>e.i)}
+let lastDepth=0;
+function minimax(c,rootMoves,fallback,deadline){
+  const ABORT={};
+  if(TT.size>300000)TT.clear();if(EC.size>300000)EC.clear();
+  rehash();
+  function nm(d,ply,a,b,k){
+    if(performance.now()>deadline)throw ABORT;
+    const a0=a,e=TT.get(H1);let ttm=-1;
+    if(e&&e.h2===H2){ttm=e.m;if(e.d>=d){const v=fromTT(e.v,ply);
+      if(e.f===0)return v;if(e.f===1&&v>a)a=v;else if(e.f===2&&v<b)b=v;if(a>=b)return v}}
+    const o=3-k,cs=cands();
+    for(const i of cs)if(makesFive(i,k))return WIN-ply;
+    const bl=cs.filter(i=>makesFive(i,o));
+    if(bl.length>1)return -(WIN-ply-1);
+    if(d===0){const ce=EC.get(H1);if(ce&&ce[0]===H2)return ce[1];const v=evalSide(k)-evalSide(o)*1.1;EC.set(H1,[H2,v]);return v}
+    let ms=bl.length?bl:(e&&e.h2===H2&&e.ms&&e.ms.length>=(d>=3?8:6))?e.ms.slice(0,d>=3?8:6):order(k,d>=3?8:6);
+    const ordered=bl.length?null:ms.slice();
+    if(!bl.length&&ttm>=0&&!B[ttm])ms=[ttm,...ms.filter(x=>x!==ttm)];
+    let best=-Infinity,bm=ms[0];
+    for(const m of ms){put(m,k);let v;try{v=-nm(d-1,ply+1,-b,-a,o)}finally{take(m,k)}
+      if(v>best){best=v;bm=m}if(v>a)a=v;if(a>=b)break}
+    TT.set(H1,{h2:H2,d,v:toTT(best,ply),f:best<=a0?2:best>=b?1:0,m:bm,ms:ordered||(e&&e.h2===H2?e.ms:null)});
+    return best}
+  let bestMove=fallback,ms=rootMoves.slice();lastDepth=0;
+  for(let d=2;d<=12;d+=2){
+    try{
+      let a=-Infinity,bm=ms[0];const vals=new Map();
+      for(const m of ms){put(m,c);let v;try{v=-nm(d-1,1,-Infinity,-a,3-c)}finally{take(m,c)}
+        vals.set(m,v);if(v>a){a=v;bm=m}}
+      bestMove=bm;lastDepth=d;ms.sort((x,y)=>vals.get(y)-vals.get(x));
+      if(a>=WIN-1000||a<=1000-WIN)break;
+    }catch(e){if(e!==ABORT)throw e;break}
+  }
+  return bestMove}
+
+/* drawing */
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d'),bw=document.getElementById('bw');
+let W=0,cell=0,pad=0;
+function resize(){const r=bw.getBoundingClientRect(),dpr=window.devicePixelRatio||1;W=r.width;cv.width=W*dpr;cv.height=W*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);cell=W/(N-1+1.3);pad=cell*.65;draw()}
+const pos=i=>[pad+(i%N)*cell,pad+(i/N|0)*cell];
+function stone(i,c,alpha){
+  const[x,y]=pos(i),r=cell*.46;ctx.save();ctx.globalAlpha=alpha||1;
+  ctx.beginPath();ctx.arc(x+r*.08,y+r*.14,r,0,7);ctx.fillStyle='rgba(40,20,0,.35)';ctx.fill();
+  const g=ctx.createRadialGradient(x-r*.35,y-r*.4,r*.1,x,y,r);
+  if(c===1){g.addColorStop(0,'#6a6a6a');g.addColorStop(.45,'#222');g.addColorStop(1,'#050505')}
+  else{g.addColorStop(0,'#fff');g.addColorStop(.6,'#f1eee8');g.addColorStop(1,'#c9c3b8')}
+  ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fillStyle=g;ctx.fill();ctx.restore()}
+function draw(){
+  ctx.clearRect(0,0,W,W);ctx.strokeStyle='rgba(50,30,8,.75)';ctx.lineWidth=Math.max(1,W/600);
+  ctx.beginPath();for(let k=0;k<N;k++){const p=pad+k*cell;ctx.moveTo(pad,p);ctx.lineTo(pad+(N-1)*cell,p);ctx.moveTo(p,pad);ctx.lineTo(p,pad+(N-1)*cell)}ctx.stroke();
+  ctx.lineWidth*=1.8;ctx.strokeRect(pad,pad,(N-1)*cell,(N-1)*cell);
+  ctx.fillStyle='rgba(50,30,8,.85)';for(const[a,b]of[[3,3],[11,3],[7,7],[3,11],[11,11]]){ctx.beginPath();ctx.arc(pad+a*cell,pad+b*cell,cell*.1,0,7);ctx.fill()}
+  for(let i=0;i<N*N;i++)if(B[i])stone(i,B[i]);
+  if(ghost>=0&&!B[ghost])stone(ghost,hc(),.5);
+  if(hintAt>=0&&!B[hintAt]){const[x,y]=pos(hintAt);ctx.strokeStyle='#1f8a5b';ctx.lineWidth=3;ctx.beginPath();ctx.arc(x,y,cell*.38,0,7);ctx.stroke()}
+  if(moves.length){const l=moves[moves.length-1],[x,y]=pos(l);ctx.fillStyle='#c8402a';ctx.beginPath();ctx.arc(x,y,cell*.12,0,7);ctx.fill()}
+  if(winLine){const ps=winLine.map(pos).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);ctx.strokeStyle='rgba(200,64,42,.85)';ctx.lineWidth=cell*.14;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(...ps[0]);ctx.lineTo(...ps[ps.length-1]);ctx.stroke()}
+}
+
+/* game flow */
+const st=document.getElementById('st'),LV=['簡單','普通','困難'];
+function key(){return String(set.lv)}
+function renderRec(){const s=stats[key()]||{w:0,l:0,d:0};document.getElementById('rec').innerHTML=`${LV[set.lv]}：<b>${s.w}</b> 勝 <b>${s.l}</b> 敗 <b>${s.d}</b> 和`}
+function say(t,win){st.textContent=t;st.className='status'+(win?' win':'')}
+function sayTurn(){if(over)return;say(busy?'電腦思考中…':`輪到你了（${hc()===1?'黑':'白'}子）`)}
+function record(r){const s=stats[key()]||(stats[key()]={w:0,l:0,d:0});s[r]++;save();renderRec()}
+function play(i,c){
+  B[i]=c;moves.push(i);ghost=-1;hintAt=-1;
+  const L=fiveAt(i%N,i/N|0,c);
+  if(L){over=true;winLine=L;if(c===hc()){say('你贏了！',1);record('w')}else{say('電腦贏了，再來一局？',1);record('l')}}
+  else if(moves.length===N*N){over=true;say('和局');record('d')}
+  syncBtns();draw()}
+function aiTurn(){
+  busy=true;sayTurn();syncBtns();
+  setTimeout(()=>{const t=performance.now(),m=think(ac(),set.lv);
+    setTimeout(()=>{busy=false;play(m,ac());sayTurn();syncBtns()},Math.max(0,280-(performance.now()-t)))},40)}
+function newGame(){TT.clear();EC.clear();B.fill(0);moves=[];over=false;winLine=null;ghost=-1;hintAt=-1;busy=false;draw();if(ac()===1)aiTurn();else sayTurn();syncBtns()}
+function syncBtns(){
+  document.getElementById('undo').disabled=busy||!moves.some((_,k)=>(k%2===0?1:2)===hc());
+  document.getElementById('hint').disabled=busy||over;
+  for(const[id,v]of[['lv',String(set.lv)],['fs',set.first],['cf',String(set.cf)]])
+    for(const b of document.querySelectorAll('#'+id+' button'))b.setAttribute('aria-pressed',b.dataset.v===v)}
+
+cv.addEventListener('click',e=>{
+  if(over||busy||turn()!==hc())return;
+  const r=cv.getBoundingClientRect(),x=Math.round((e.clientX-r.left-pad)/cell),y=Math.round((e.clientY-r.top-pad)/cell);
+  if(x<0||y<0||x>=N||y>=N)return;const i=y*N+x;if(B[i])return;
+  if(set.cf&&ghost!==i){ghost=i;draw();return}
+  play(i,hc());if(!over)aiTurn()});
+document.getElementById('undo').onclick=()=>{
+  if(busy)return;
+  while(moves.length){const i=moves.pop();B[i]=0;if((moves.length%2===0?1:2)===hc())break}
+  over=false;winLine=null;ghost=-1;hintAt=-1;draw();sayTurn();syncBtns()};
+document.getElementById('hint').onclick=()=>{
+  if(busy||over||turn()!==hc())return;hintAt=think(hc(),1);ghost=-1;draw();say('提示：可以考慮綠圈的位置')};
+document.getElementById('new').onclick=newGame;
+document.getElementById('lv').onclick=e=>{const v=e.target.dataset.v;if(v==null)return;set.lv=+v;save();renderRec();syncBtns()};
+document.getElementById('fs').onclick=e=>{const v=e.target.dataset.v;if(!v||v===set.first)return;set.first=v;save();newGame()};
+document.getElementById('cf').onclick=e=>{const v=e.target.dataset.v;if(v==null)return;set.cf=+v;ghost=-1;save();syncBtns();draw()};
+
+const ro=new ResizeObserver(resize);ro.observe(bw);
+renderRec();newGame();
+}
+</script>
+</body>
+</html>
